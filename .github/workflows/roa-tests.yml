@@ -111,7 +111,7 @@ on:
         type: string
         required: false
         default: ""
-        description: "GitHub environment for the test matrix jobs."
+        description: "GitHub environment for the test matrix jobs. Same-organization callers should use secrets: inherit."
 
       test_secret_names:
         type: string
@@ -206,8 +206,8 @@ jobs:
         with:
           java_version:         ${{ inputs.java_version }}
           server_ids:           ${{ inputs.maven_server_ids }}
-          github_packages_user: ${{ secrets.maven_user }}
-          github_packages_token: ${{ secrets.maven_token }}
+          github_packages_user: ${{ secrets.maven_user || secrets.GH_PACKAGES_USER }}
+          github_packages_token: ${{ secrets.maven_token || secrets.GH_PACKAGES_PAT }}
 
       - name: Setup Java + Maven cache (public fallback)
         if: ${{ github.repository_owner != 'CyborgCodeSyndicate'}}
@@ -328,8 +328,8 @@ jobs:
         with:
           java_version:         ${{ inputs.java_version }}
           server_ids:           ${{ inputs.maven_server_ids }}
-          github_packages_user: ${{ secrets.maven_user }}
-          github_packages_token: ${{ secrets.maven_token }}
+          github_packages_user: ${{ secrets.maven_user || secrets.GH_PACKAGES_USER }}
+          github_packages_token: ${{ secrets.maven_token || secrets.GH_PACKAGES_PAT }}
 
       - name: Setup Java + Maven cache (public fallback)
         if: ${{ github.repository_owner != 'CyborgCodeSyndicate'}}
