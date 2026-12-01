@@ -177,6 +177,9 @@ on:
         description: "If true, publish the merged Allure report to GitHub Pages."
 
     secrets:
+      test_properties:
+        description: "Optional JSON object of Maven test properties with string values."
+        required: false
       pages_token:
         required: false
       maven_user:
@@ -399,10 +402,10 @@ jobs:
         env:
           ROA_MVN_EXTRA_TEST_ARGS: ${{ inputs.mvn_extra_test_args }}
           ROA_TEST_PROPERTIES_SECRET_NAME: ${{ inputs.test_properties_secret }}
-          ROA_TEST_PROPERTIES: ${{ secrets[inputs.test_properties_secret] }}
+          ROA_TEST_PROPERTIES: ${{ inputs.test_properties_secret == '' && secrets.test_properties || secrets[inputs.test_properties_secret] }}
         run: |
           PROTECTED_TEST_ARGS=()
-          if [ -n "$ROA_TEST_PROPERTIES_SECRET_NAME" ]; then
+          if [ -n "$ROA_TEST_PROPERTIES_SECRET_NAME" ] || [ -n "$ROA_TEST_PROPERTIES" ]; then
             if ! printf '%s' "$ROA_TEST_PROPERTIES" | jq -es '
               length == 1 and (.[0] | type == "object" and all(to_entries[];
                 (.key | test("^[A-Za-z0-9_.-]+$")) and

@@ -390,11 +390,14 @@ Use `test_profiles` to select the application's Maven profiles, for example `e2e
 
 For a same-organization caller that needs protected test properties, use `secrets: inherit`. Set `test_properties_secret` to the name of a GitHub Secret containing a JSON object such as `{"app.username":"example","app.password":"example"}`, with one string value per Maven property. The test step masks the individual values and supplies each property as a separate Maven argument. `mvn_extra_test_args` can still carry ordinary command-line options.
 
+Callers can also pass a repository or organization secret explicitly with `secrets.test_properties` and omit `test_properties_secret`.
+
 | Secret | Required | Description |
 |--------|----------|-------------|
 | `maven_user` | No | GitHub username (CyborgCodeSyndicate org only) |
 | `maven_token` | No | GitHub PAT (CyborgCodeSyndicate org only) |
 | `pages_token` | No | GitHub PAT for publishing to Pages (falls back to `github.token`) |
+| `test_properties` | No | JSON object of Maven test properties with string values |
 
 > **Note:** The `maven_user` and `maven_token` secrets are **only required for CyborgCodeSyndicate organization members** during development. Public users do not need these secrets as ROA libraries are published to Maven Central.
 
