@@ -376,6 +376,8 @@ jobs:
 | `maven_server_ids` | No | `github-roa-libraries,github-roa-plugins` | Maven server IDs (CyborgCodeSyndicate org only) |
 | `mvn_extra_split_args` | No | `""` | Extra arguments for Maven split command |
 | `mvn_extra_test_args` | No | `""` | Extra arguments for Maven test command |
+| `github_environment` | No | `""` | GitHub Actions environment for the test jobs |
+| `test_properties_secret` | No | `""` | Name of an inherited secret containing a JSON object of Maven test properties |
 | `split_profile` | No | `execution-setup` | Maven profile for test splitting |
 
 </details>
@@ -383,6 +385,10 @@ jobs:
 ---
 
 ## 🔐 Secrets
+
+Use `test_profiles` to select the application's Maven profiles, for example `e2e,staging`. The separate `github_environment` input applies GitHub's secret and deployment protection rules to the test jobs.
+
+For a same-organization caller that needs protected test properties, use `secrets: inherit`. Set `test_properties_secret` to the name of a GitHub Secret containing a JSON object such as `{"app.username":"example","app.password":"example"}`, with one string value per Maven property. The test step masks the individual values and supplies each property as a separate Maven argument. `mvn_extra_test_args` can still carry ordinary command-line options.
 
 | Secret | Required | Description |
 |--------|----------|-------------|

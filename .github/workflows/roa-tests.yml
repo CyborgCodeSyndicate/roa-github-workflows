@@ -105,19 +105,19 @@ on:
         type: string
         required: false
         default: ""
-        description: "Extra Maven test arguments. Reference protected secrets as quoted $ROA_TEST_SECRET_1 through $ROA_TEST_SECRET_4."
+        description: "Extra arguments for Maven test. Empty to omit."
 
-      test_environment:
+      github_environment:
         type: string
         required: false
         default: ""
-        description: "GitHub environment for the test matrix jobs. Same-organization callers should use secrets: inherit."
+        description: "Optional GitHub Actions environment for the test jobs. Use test_profiles to select application configuration."
 
-      test_secret_names:
+      test_properties_secret:
         type: string
         required: false
-        default: '["", "", "", ""]'
-        description: "JSON array of up to four GitHub Secret names mapped in order to ROA_TEST_SECRET_1 through ROA_TEST_SECRET_4."
+        default: ""
+        description: "Name of an inherited GitHub Secret containing a JSON object of Maven test properties with string values."
 
       # --- UI/Selenium Grid (used only when kind == 'ui') ---
       use_grid:
@@ -206,8 +206,8 @@ jobs:
         with:
           java_version:         ${{ inputs.java_version }}
           server_ids:           ${{ inputs.maven_server_ids }}
-          github_packages_user: ${{ secrets.maven_user || secrets.GH_PACKAGES_USER }}
-          github_packages_token: ${{ secrets.maven_token || secrets.GH_PACKAGES_PAT }}
+          github_packages_user: ${{ secrets.maven_user }}
+          github_packages_token: ${{ secrets.maven_token }}
 
       - name: Setup Java + Maven cache (public fallback)
         if: ${{ github.repository_owner != 'CyborgCodeSyndicate'}}
@@ -311,7 +311,7 @@ jobs:
     name: Run ${{ inputs.kind }} tests (matrix)
     needs: matrix
     runs-on: ubuntu-latest
-    environment: ${{ inputs.test_environment || null }}
+    environment: ${{ inputs.github_environment || null }}
     strategy:
       fail-fast: false
       matrix:
@@ -328,8 +328,8 @@ jobs:
         with:
           java_version:         ${{ inputs.java_version }}
           server_ids:           ${{ inputs.maven_server_ids }}
-          github_packages_user: ${{ secrets.maven_user || secrets.GH_PACKAGES_USER }}
-          github_packages_token: ${{ secrets.maven_token || secrets.GH_PACKAGES_PAT }}
+          github_packages_user: ${{ secrets.maven_user }}
+          github_packages_token: ${{ secrets.maven_token }}
 
       - name: Setup Java + Maven cache (public fallback)
         if: ${{ github.repository_owner != 'CyborgCodeSyndicate'}}
@@ -387,7 +387,7 @@ jobs:
         if: ${{ inputs.kind == 'ui' && inputs.use_grid && steps.subset.outputs.count != '0' }}
         run: |
           for i in {1..30}; do
-            ready=$(curl -s http://127.0.0.1:4444/status | jq -r '.value.ready' || echo "false")
+            ready=$(curl -s http://localhost:4444/status | jq -r '.value.ready' || echo "false")
             [ "$ready" = "true" ] && echo "Grid ready" && exit 0
             echo "Waiting Grid ($i/30)"; sleep 2
           done
@@ -398,11 +398,35 @@ jobs:
         if: ${{ steps.subset.outputs.count != '0' }}
         env:
           ROA_MVN_EXTRA_TEST_ARGS: ${{ inputs.mvn_extra_test_args }}
-          ROA_TEST_SECRET_1: ${{ secrets[fromJSON(inputs.test_secret_names)[0] || ''] }}
-          ROA_TEST_SECRET_2: ${{ secrets[fromJSON(inputs.test_secret_names)[1] || ''] }}
-          ROA_TEST_SECRET_3: ${{ secrets[fromJSON(inputs.test_secret_names)[2] || ''] }}
-          ROA_TEST_SECRET_4: ${{ secrets[fromJSON(inputs.test_secret_names)[3] || ''] }}
+          ROA_TEST_PROPERTIES_SECRET_NAME: ${{ inputs.test_properties_secret }}
+          ROA_TEST_PROPERTIES: ${{ secrets[inputs.test_properties_secret] }}
         run: |
+          PROTECTED_TEST_ARGS=()
+          if [ -n "$ROA_TEST_PROPERTIES_SECRET_NAME" ]; then
+            if ! printf '%s' "$ROA_TEST_PROPERTIES" | jq -es '
+              length == 1 and (.[0] | type == "object" and all(to_entries[];
+                (.key | test("^[A-Za-z0-9_.-]+$")) and
+                (.value | type == "string" and (index("\u0000") == null))))
+              ' >/dev/null 2>&1; then
+              echo "::error::Configure the selected GitHub Secret as a JSON object of Maven property names and string values."
+              exit 1
+            fi
+            mapfile -d '' -t PROTECTED_TEST_ARGS < <(
+              printf '%s' "$ROA_TEST_PROPERTIES" |
+                jq -j 'to_entries[] | "-D" + .key + "=" + .value + "\u0000"'
+            )
+            for argument in "${PROTECTED_TEST_ARGS[@]}"; do
+              value="${argument#*=}"
+              if [ -n "$value" ]; then
+                value="${value//%/%25}"
+                value="${value//$'\r'/%0D}"
+                value="${value//$'\n'/%0A}"
+                printf '::add-mask::%s\n' "$value"
+              fi
+            done
+          fi
+          unset ROA_TEST_PROPERTIES
+
           CLASSES=$(jq -r '.classes | join(",")' subset.json)
 
           # Build -pl flag from project_module (optional)
@@ -458,7 +482,7 @@ jobs:
 
           # UI-only flags
           if [ "${{ inputs.kind }}" = "ui" ] && [ "${{ inputs.use_grid }}" = "true" ]; then
-            CMD="$CMD -Dremote.driver.url=http://127.0.0.1:4444"
+            CMD="$CMD -Dremote.driver.url=http://localhost:4444"
           fi
           if [ "${{ inputs.kind }}" = "ui" ] && [ "${{ inputs.headless }}" = "true" ]; then
             CMD="$CMD -Dheadless=true"
@@ -469,10 +493,8 @@ jobs:
             CMD="$CMD $ROA_MVN_EXTRA_TEST_ARGS"
           fi
 
-          CMD="$CMD test"
-
           echo "Running Maven for the selected tests"
-          eval "$CMD"
+          eval "$CMD" '"${PROTECTED_TEST_ARGS[@]}"' test
 
       - name: Upload Allure results
         if: ${{ always() && steps.subset.outputs.count != '0' }}
