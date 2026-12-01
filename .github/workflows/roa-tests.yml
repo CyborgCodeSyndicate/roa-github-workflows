@@ -105,7 +105,19 @@ on:
         type: string
         required: false
         default: ""
-        description: "Extra args appended to the mvn test command. Empty to omit."
+        description: "Extra Maven test arguments. Reference protected secrets as quoted $ROA_TEST_SECRET_1 through $ROA_TEST_SECRET_4."
+
+      test_environment:
+        type: string
+        required: false
+        default: ""
+        description: "GitHub environment for the test matrix jobs."
+
+      test_secret_names:
+        type: string
+        required: false
+        default: '["", "", "", ""]'
+        description: "JSON array of up to four GitHub Secret names mapped in order to ROA_TEST_SECRET_1 through ROA_TEST_SECRET_4."
 
       # --- UI/Selenium Grid (used only when kind == 'ui') ---
       use_grid:
@@ -299,6 +311,7 @@ jobs:
     name: Run ${{ inputs.kind }} tests (matrix)
     needs: matrix
     runs-on: ubuntu-latest
+    environment: ${{ inputs.test_environment || null }}
     strategy:
       fail-fast: false
       matrix:
@@ -338,12 +351,6 @@ jobs:
           echo "total=$(jq -r '.totalMethods // 0' subset.json)"       >> "$GITHUB_OUTPUT"
 
       # --- Selenium Grid (UI only & when requested) ---
-      - name: Install Docker Compose
-        if: ${{ inputs.kind == 'ui' && inputs.use_grid && steps.subset.outputs.count != '0' }}
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y docker-compose
-
       - name: Compose file
         if: ${{ inputs.kind == 'ui' && inputs.use_grid && steps.subset.outputs.count != '0' }}
         run: |
@@ -373,7 +380,7 @@ jobs:
           max=${{ inputs.junit_threads_per_job }}
           nodes=$(( (total + max - 1) / max ))
           echo "Scaling chrome to $nodes node(s)"
-          docker-compose up -d --scale chrome=$nodes
+          docker compose up -d --scale chrome=$nodes
 
       - name: Wait Grid
         if: ${{ inputs.kind == 'ui' && inputs.use_grid && steps.subset.outputs.count != '0' }}
@@ -388,6 +395,12 @@ jobs:
       # --- Run tests (works for both api & ui; UI optionally adds remote + headless) ---
       - name: Run tests for this subset
         if: ${{ steps.subset.outputs.count != '0' }}
+        env:
+          ROA_MVN_EXTRA_TEST_ARGS: ${{ inputs.mvn_extra_test_args }}
+          ROA_TEST_SECRET_1: ${{ secrets[fromJSON(inputs.test_secret_names)[0] || ''] }}
+          ROA_TEST_SECRET_2: ${{ secrets[fromJSON(inputs.test_secret_names)[1] || ''] }}
+          ROA_TEST_SECRET_3: ${{ secrets[fromJSON(inputs.test_secret_names)[2] || ''] }}
+          ROA_TEST_SECRET_4: ${{ secrets[fromJSON(inputs.test_secret_names)[3] || ''] }}
         run: |
           CLASSES=$(jq -r '.classes | join(",")' subset.json)
 
@@ -451,13 +464,13 @@ jobs:
           fi
 
           # Extra args from caller
-          if [ -n "${{ inputs.mvn_extra_test_args }}" ]; then
-            CMD="$CMD ${{ inputs.mvn_extra_test_args }}"
+          if [ -n "$ROA_MVN_EXTRA_TEST_ARGS" ]; then
+            CMD="$CMD $ROA_MVN_EXTRA_TEST_ARGS"
           fi
 
           CMD="$CMD test"
 
-          echo "Executing: $CMD"
+          echo "Running Maven for the selected tests"
           eval "$CMD"
 
       - name: Upload Allure results
@@ -469,7 +482,7 @@ jobs:
 
       - name: Teardown Grid
         if: ${{ always() && inputs.kind == 'ui' && inputs.use_grid }}
-        run: docker-compose down || true
+        run: docker compose down || true
 
   merge:
     name: Merge Allure
