@@ -369,6 +369,7 @@ jobs:
                 - SE_EVENT_BUS_HOST=selenium-hub
                 - SE_EVENT_BUS_PUBLISH_PORT=4442
                 - SE_EVENT_BUS_SUBSCRIBE_PORT=4443
+                - SE_NODE_GRID_URL=http://127.0.0.1:4444
                 - SE_NODE_MAX_SESSIONS=${{ inputs.grid_node_max_sessions }}
                 - SE_NODE_OVERRIDE_MAX_SESSIONS=true
           YAML
@@ -386,7 +387,7 @@ jobs:
         if: ${{ inputs.kind == 'ui' && inputs.use_grid && steps.subset.outputs.count != '0' }}
         run: |
           for i in {1..30}; do
-            ready=$(curl -s http://localhost:4444/status | jq -r '.value.ready' || echo "false")
+            ready=$(curl -s http://127.0.0.1:4444/status | jq -r '.value.ready' || echo "false")
             [ "$ready" = "true" ] && echo "Grid ready" && exit 0
             echo "Waiting Grid ($i/30)"; sleep 2
           done
@@ -457,7 +458,7 @@ jobs:
 
           # UI-only flags
           if [ "${{ inputs.kind }}" = "ui" ] && [ "${{ inputs.use_grid }}" = "true" ]; then
-            CMD="$CMD -Dremote.driver.url=http://localhost:4444"
+            CMD="$CMD -Dremote.driver.url=http://127.0.0.1:4444"
           fi
           if [ "${{ inputs.kind }}" = "ui" ] && [ "${{ inputs.headless }}" = "true" ]; then
             CMD="$CMD -Dheadless=true"
