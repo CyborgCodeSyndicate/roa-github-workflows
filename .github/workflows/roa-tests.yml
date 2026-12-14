@@ -482,6 +482,13 @@ jobs:
           echo "Running Maven for the selected tests"
           "${CMD[@]}" test
 
+      - name: Omit credential-bearing Allure environment metadata
+        if: ${{ always() && inputs.mvn_secret_test_args != '' && steps.subset.outputs.count != '0' }}
+        env:
+          ROA_ALLURE_DIRECTORY: ${{ inputs.project_module != '' && format('{0}/{1}/target/allure-results', github.workspace, inputs.project_module) || format('{0}/target/allure-results', github.workspace) }}
+        run: |
+          rm -f -- "$ROA_ALLURE_DIRECTORY/environment.properties" "$ROA_ALLURE_DIRECTORY/environment.xml"
+
       - name: Upload Allure results
         if: ${{ always() && steps.subset.outputs.count != '0' }}
         uses: actions/upload-artifact@v4
