@@ -432,12 +432,12 @@ jobs:
               exit 1
             fi
             MAPPED_PROPERTIES[$property]=1
-            if ! jq -e --arg name "$secret" '(.[$name] // "") | length > 0 and (index("\u0000") == null)' <<< "$ROA_SECRET_CONTEXT" >/dev/null 2>&1; then
+            if ! printf '%s' "$ROA_SECRET_CONTEXT" | jq -e --arg name "$secret" '(.[$name] // "") | length > 0 and (index("\u0000") == null)' >/dev/null 2>&1; then
               echo "::error::Secret $secret is missing, empty, or cannot be used as a Maven argument for $property. Check inherited secrets and github_environment."
               exit 1
             fi
             # NUL termination preserves whitespace, quotes and trailing newlines verbatim.
-            IFS= read -r -d '' value < <(jq -j --arg name "$secret" '.[$name] + "\u0000"' <<< "$ROA_SECRET_CONTEXT")
+            IFS= read -r -d '' value < <(printf '%s' "$ROA_SECRET_CONTEXT" | jq -j --arg name "$secret" '.[$name] + "\u0000"')
             masked="${value//%/%25}"
             masked="${masked//$'\r'/%0D}"
             masked="${masked//$'\n'/%0A}"
