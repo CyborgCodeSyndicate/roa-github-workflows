@@ -377,7 +377,7 @@ jobs:
 | `mvn_extra_split_args` | No | `""` | Extra arguments for Maven split command |
 | `mvn_extra_test_args` | No | `""` | Extra arguments for Maven test command |
 | `github_environment` | No | `""` | GitHub Actions environment for the test jobs |
-| `test_properties_secret` | No | `""` | Name of an inherited secret containing a JSON object of Maven test properties |
+| `mvn_secret_test_args` | No | `""` | Lines of Maven `property=GITHUB_SECRET_NAME`, resolved in each test runner |
 | `split_profile` | No | `execution-setup` | Maven profile for test splitting |
 
 </details>
@@ -388,16 +388,36 @@ jobs:
 
 Use `test_profiles` to select the application's Maven profiles, for example `e2e,staging`. The separate `github_environment` input applies GitHub's secret and deployment protection rules to the test jobs.
 
-For a same-organization caller that needs protected test properties, use `secrets: inherit`. Set `test_properties_secret` to the name of a GitHub Secret containing a JSON object such as `{"app.username":"example","app.password":"example"}`, with one string value per Maven property. The test step masks the individual values and supplies each property as a separate Maven argument. `mvn_extra_test_args` can still carry ordinary command-line options.
+Pass individual secrets with a name-only mapping and `secrets: inherit`:
 
-Callers can also pass a repository or organization secret explicitly with `secrets.test_properties` and omit `test_properties_secret`.
+```yaml
+jobs:
+  test:
+    uses: CyborgCodeSyndicate/roa-github-workflows/.github/workflows/roa-tests.yml@orangehrm-test-secrets
+    with:
+      kind: api
+      test_profiles: e2e,staging
+      github_environment: staging
+      mvn_extra_test_args: '-Dfeature.enabled=true -Dlabel="some words"'
+      mvn_secret_test_args: |
+        username=APP_USERNAME
+        password=APP_PASSWORD
+    secrets: inherit
+```
+
+Create `APP_USERNAME` and `APP_PASSWORD` as individual repository or organization secrets accessible to the caller, or as secrets in the caller's selected GitHub environment. Environment secrets take precedence over inherited secrets of the same name. GitHub supports inheritance within the same organization or enterprise; its environment protection rules still apply. Leave `github_environment` empty when no environment is needed.
+
+The mapping contains names only. Missing or empty requested secrets and duplicate property names fail the test step. Values become separate Maven `-D` arguments, preserving spaces, quotes, dollar signs, backslashes and newlines. They override ordinary arguments for the same property. The workflow does not evaluate secret values as shell code, print the assembled command, or write resolved values to workflow outputs or files. The secrets context is serialized only for internal runner transport and is removed from the environment before Maven starts. No combined credential secret is required.
+
+`mvn_extra_test_args` continues to accept ordinary options with shell-style quoting. It is parsed as arguments, not executed as a shell program; command substitution, redirection and shell operators are not supported. Keep sensitive values in individual secrets and use the mapping above. When mapping secrets, the workflow disables Surefire's properties section with `-DenablePropertiesElement=false`. The consuming tests must also mask credentials and session headers in their own logs and attachments; GitHub's log masking does not sanitize artifacts.
+
+GitHub rejects `secrets` in reusable-workflow `with` inputs. For details, see [context availability](https://docs.github.com/en/actions/reference/workflows-and-actions/contexts#context-availability), [secret inheritance](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#jobsjob_idsecretsinherit) and [Maven system-property precedence](https://maven.apache.org/surefire/maven-surefire-plugin/examples/system-properties.html).
 
 | Secret | Required | Description |
 |--------|----------|-------------|
 | `maven_user` | No | GitHub username (CyborgCodeSyndicate org only) |
 | `maven_token` | No | GitHub PAT (CyborgCodeSyndicate org only) |
 | `pages_token` | No | GitHub PAT for publishing to Pages (falls back to `github.token`) |
-| `test_properties` | No | JSON object of Maven test properties with string values |
 
 > **Note:** The `maven_user` and `maven_token` secrets are **only required for CyborgCodeSyndicate organization members** during development. Public users do not need these secrets as ROA libraries are published to Maven Central.
 
