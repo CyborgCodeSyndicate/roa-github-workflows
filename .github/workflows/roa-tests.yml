@@ -40,6 +40,12 @@ on:
         default: ""
         description: "Maven module containing the tests. If empty, runs at repo root without -pl."
 
+      isolate_project_module:
+        type: boolean
+        required: false
+        default: false
+        description: "Build only project_module/pom.xml instead of collecting the root reactor. Keep false when sibling reactor modules are required."
+
       tags_include:
         type: string
         required: false
@@ -255,14 +261,20 @@ jobs:
           configuration: ${{ inputs.project_setup_config }}
 
       - name: Run splitter (engine=junit; enabled=true)
+        env:
+          ROA_PROJECT_MODULE: ${{ inputs.project_module }}
+          ROA_ISOLATE_PROJECT_MODULE: ${{ inputs.isolate_project_module }}
         run: |
           JSON="${{ steps.names.outputs.json_file }}"
           PROFILE="${{ inputs.split_profile }}"
 
-          # Build -pl flag from project_module (optional)
-          PL_FLAG=""
-          if [ -n "${{ inputs.project_module }}" ]; then
-            PL_FLAG='-pl "${{ inputs.project_module }}" -am'
+          PROJECT_ARGS=()
+          if [ -n "$ROA_PROJECT_MODULE" ]; then
+            if [ "$ROA_ISOLATE_PROJECT_MODULE" = "true" ]; then
+              PROJECT_ARGS=(-f "$ROA_PROJECT_MODULE/pom.xml")
+            else
+              PROJECT_ARGS=(-pl "$ROA_PROJECT_MODULE" -am)
+            fi
           fi
 
           # Trim and conditionally add include/exclude tags
@@ -280,17 +292,13 @@ jobs:
           EXTRA_SPLIT_ARGS="${{ inputs.mvn_extra_split_args }}"
           [ -z "$EXTRA_SPLIT_ARGS" ] && EXTRA_SPLIT_ARGS=""
 
-          # Optional pre-build to resolve deps quickly
-          if [ -n "$PL_FLAG" ]; then
-            eval mvn -ntp -q -Dmaven.test.skip=true $PL_FLAG clean install
-          else
-            mvn -ntp -q -Dmaven.test.skip=true clean install
-          fi
+          # Build only the requested scope; keep dependency-resolution failures visible.
+          mvn -ntp -Dmaven.test.skip=true "${PROJECT_ARGS[@]}" clean install
 
           # Execute splitter
           mvn -ntp test-compile \
             $([ -n "$PROFILE" ] && echo "-P$PROFILE") \
-            $([ -n "$PL_FLAG" ] && eval echo $PL_FLAG) \
+            "${PROJECT_ARGS[@]}" \
             -DtestSplitter.enabled=true \
             $INCLUDE_ARG \
             $EXCLUDE_ARG \
@@ -444,6 +452,7 @@ jobs:
           ROA_SECRET_CONTEXT: ${{ inputs.mvn_secret_test_args != '' && toJSON(secrets) || '{}' }}
           ROA_PROJECT_MODULE: ${{ inputs.project_module }}
           ROA_TEST_PROFILES: ${{ inputs.test_profiles }}
+          ROA_ISOLATE_PROJECT_MODULE: ${{ inputs.isolate_project_module }}
           ROA_TAGS_INCLUDE: ${{ inputs.tags_include }}
           ROA_TAGS_EXCLUDE: ${{ inputs.tags_exclude }}
           ROA_JUNIT_THREADS: ${{ inputs.junit_threads_per_job }}
@@ -491,9 +500,13 @@ jobs:
           CLASSES=$(jq -r '.classes | join(",")' subset.json)
           PL_ARGS=()
           if [ -n "$ROA_PROJECT_MODULE" ]; then
-            PL_ARGS=(-pl "$ROA_PROJECT_MODULE" -am)
+            if [ "$ROA_ISOLATE_PROJECT_MODULE" = "true" ]; then
+              PL_ARGS=(-f "$ROA_PROJECT_MODULE/pom.xml")
+            else
+              PL_ARGS=(-pl "$ROA_PROJECT_MODULE" -am)
+            fi
           fi
-          mvn -ntp -q -Dmaven.test.skip=true "${PL_ARGS[@]}" clean install
+          mvn -ntp -Dmaven.test.skip=true "${PL_ARGS[@]}" clean install
 
           NORM_PROFILES=$(printf '%s' "$ROA_TEST_PROFILES" | tr ' ;' ',' | sed 's/,,*/,/g; s/^,*//; s/,*$//')
           TIN=$(printf '%s' "$ROA_TAGS_INCLUDE" | xargs)
