@@ -40,6 +40,12 @@ on:
         default: ""
         description: "Maven module containing the tests. If empty, runs at repo root without -pl."
 
+      parent_version:
+        type: string
+        required: false
+        default: ""
+        description: "Optional exact parent version to validate in each checkout. Empty keeps the project's POM."
+
       tags_include:
         type: string
         required: false
@@ -105,7 +111,19 @@ on:
         type: string
         required: false
         default: ""
-        description: "Extra args appended to the mvn test command. Empty to omit."
+        description: "Extra arguments for Maven test. Empty to omit."
+
+      github_environment:
+        type: string
+        required: false
+        default: ""
+        description: "Optional GitHub Actions environment for the test jobs. Use test_profiles to select application configuration."
+
+      mvn_secret_test_args:
+        type: string
+        required: false
+        default: ""
+        description: "Optional lines of Maven property=GITHUB_SECRET_NAME. Resolved only in the test job."
 
       # --- UI/Selenium Grid (used only when kind == 'ui') ---
       use_grid:
@@ -219,6 +237,19 @@ jobs:
           echo "json_file=$NAME.json" >> "$GITHUB_OUTPUT"
           echo "json_base=$NAME"      >> "$GITHUB_OUTPUT"
 
+      - name: Override parent version
+        if: ${{ inputs.parent_version != '' }}
+        env:
+          ROA_PARENT_VERSION: ${{ inputs.parent_version }}
+          ROA_PROJECT_MODULE: ${{ inputs.project_module }}
+        run: |
+          POM_ARGS=()
+          if [ -n "$ROA_PROJECT_MODULE" ]; then
+            POM_ARGS=(-f "$ROA_PROJECT_MODULE/pom.xml")
+          fi
+          mvn -B -ntp "${POM_ARGS[@]}" versions:update-parent \
+            "-DparentVersion=[$ROA_PARENT_VERSION]" -DallowSnapshots=true -DgenerateBackupPoms=false
+
       - name: Run splitter (engine=junit; enabled=true)
         run: |
           JSON="${{ steps.names.outputs.json_file }}"
@@ -299,8 +330,10 @@ jobs:
     name: Run ${{ inputs.kind }} tests (matrix)
     needs: matrix
     runs-on: ubuntu-latest
+    environment: ${{ inputs.github_environment || null }}
     strategy:
       fail-fast: false
+      max-parallel: ${{ inputs.max_runners }}
       matrix:
         testGroup: ${{ fromJson(needs.matrix.outputs.testMatrix) }}
     steps:
@@ -331,6 +364,19 @@ jobs:
           name: ${{ needs.matrix.outputs.artifact_name }}
           path: .
 
+      - name: Override parent version
+        if: ${{ inputs.parent_version != '' }}
+        env:
+          ROA_PARENT_VERSION: ${{ inputs.parent_version }}
+          ROA_PROJECT_MODULE: ${{ inputs.project_module }}
+        run: |
+          POM_ARGS=()
+          if [ -n "$ROA_PROJECT_MODULE" ]; then
+            POM_ARGS=(-f "$ROA_PROJECT_MODULE/pom.xml")
+          fi
+          mvn -B -ntp "${POM_ARGS[@]}" versions:update-parent \
+            "-DparentVersion=[$ROA_PARENT_VERSION]" -DallowSnapshots=true -DgenerateBackupPoms=false
+
       - id: subset
         run: |
           jq ".[] | select(.jobIndex==${{ matrix.testGroup.jobIndex }})" "${{ needs.matrix.outputs.json_file }}" > subset.json
@@ -338,12 +384,6 @@ jobs:
           echo "total=$(jq -r '.totalMethods // 0' subset.json)"       >> "$GITHUB_OUTPUT"
 
       # --- Selenium Grid (UI only & when requested) ---
-      - name: Install Docker Compose
-        if: ${{ inputs.kind == 'ui' && inputs.use_grid && steps.subset.outputs.count != '0' }}
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y docker-compose
-
       - name: Compose file
         if: ${{ inputs.kind == 'ui' && inputs.use_grid && steps.subset.outputs.count != '0' }}
         run: |
@@ -362,6 +402,7 @@ jobs:
                 - SE_EVENT_BUS_HOST=selenium-hub
                 - SE_EVENT_BUS_PUBLISH_PORT=4442
                 - SE_EVENT_BUS_SUBSCRIBE_PORT=4443
+                - SE_NODE_GRID_URL=http://127.0.0.1:4444
                 - SE_NODE_MAX_SESSIONS=${{ inputs.grid_node_max_sessions }}
                 - SE_NODE_OVERRIDE_MAX_SESSIONS=true
           YAML
@@ -373,7 +414,7 @@ jobs:
           max=${{ inputs.junit_threads_per_job }}
           nodes=$(( (total + max - 1) / max ))
           echo "Scaling chrome to $nodes node(s)"
-          docker-compose up -d --scale chrome=$nodes
+          docker compose up -d --scale chrome=$nodes
 
       - name: Wait Grid
         if: ${{ inputs.kind == 'ui' && inputs.use_grid && steps.subset.outputs.count != '0' }}
@@ -388,77 +429,99 @@ jobs:
       # --- Run tests (works for both api & ui; UI optionally adds remote + headless) ---
       - name: Run tests for this subset
         if: ${{ steps.subset.outputs.count != '0' }}
+        env:
+          ROA_MVN_EXTRA_TEST_ARGS: ${{ inputs.mvn_extra_test_args }}
+          ROA_MVN_SECRET_TEST_ARGS: ${{ inputs.mvn_secret_test_args }}
+          ROA_SECRET_CONTEXT: ${{ inputs.mvn_secret_test_args != '' && toJSON(secrets) || '{}' }}
+          ROA_PROJECT_MODULE: ${{ inputs.project_module }}
+          ROA_TEST_PROFILES: ${{ inputs.test_profiles }}
+          ROA_TAGS_INCLUDE: ${{ inputs.tags_include }}
+          ROA_TAGS_EXCLUDE: ${{ inputs.tags_exclude }}
+          ROA_JUNIT_THREADS: ${{ inputs.junit_threads_per_job }}
+          ROA_KIND: ${{ inputs.kind }}
+          ROA_USE_GRID: ${{ inputs.use_grid }}
+          ROA_HEADLESS: ${{ inputs.headless }}
         run: |
+          set +x
+          # Parse ordinary Maven options before resolving secrets. Never evaluate shell code.
+          if ! printf '%s' "$ROA_MVN_EXTRA_TEST_ARGS" | xargs -r printf '%s\0' >/dev/null; then
+            echo "::error::Invalid quoting in mvn_extra_test_args."
+            exit 1
+          fi
+          mapfile -d '' -t EXTRA_TEST_ARGS < <(printf '%s' "$ROA_MVN_EXTRA_TEST_ARGS" | xargs -r printf '%s\0')
+
+          PROTECTED_TEST_ARGS=()
+          declare -A MAPPED_PROPERTIES=()
+          while IFS= read -r mapping || [ -n "$mapping" ]; do
+            [[ "$mapping" =~ ^[[:space:]]*$ ]] && continue
+            if [[ ! "$mapping" =~ ^[[:space:]]*([A-Za-z0-9_.-]+)[[:space:]]*=[[:space:]]*([A-Za-z_][A-Za-z0-9_]*)[[:space:]]*$ ]]; then
+              echo "::error::Invalid mvn_secret_test_args entry. Expected property=GITHUB_SECRET_NAME."
+              exit 1
+            fi
+            property="${BASH_REMATCH[1]}"
+            secret="${BASH_REMATCH[2]^^}"
+            if [[ -v MAPPED_PROPERTIES[$property] ]]; then
+              echo "::error::Duplicate Maven secret property: $property"
+              exit 1
+            fi
+            MAPPED_PROPERTIES[$property]=1
+            if ! printf '%s' "$ROA_SECRET_CONTEXT" | jq -e --arg name "$secret" '(.[$name] // "") | length > 0 and (index("\u0000") == null)' >/dev/null 2>&1; then
+              echo "::error::Secret $secret is missing, empty, or cannot be used as a Maven argument for $property. Check inherited secrets and github_environment."
+              exit 1
+            fi
+            # NUL termination preserves whitespace, quotes and trailing newlines verbatim.
+            IFS= read -r -d '' value < <(printf '%s' "$ROA_SECRET_CONTEXT" | jq -j --arg name "$secret" '.[$name] + "\u0000"')
+            masked="${value//%/%25}"
+            masked="${masked//$'\r'/%0D}"
+            masked="${masked//$'\n'/%0A}"
+            printf '::add-mask::%s\n' "$masked"
+            PROTECTED_TEST_ARGS+=("-D$property=$value")
+          done <<< "$ROA_MVN_SECRET_TEST_ARGS"
+          unset ROA_SECRET_CONTEXT value masked
+
           CLASSES=$(jq -r '.classes | join(",")' subset.json)
-
-          # Build -pl flag from project_module (optional)
-          PL_FLAG=""
-          if [ -n "${{ inputs.project_module }}" ]; then
-            PL_FLAG='-pl "${{ inputs.project_module }}" -am'
+          PL_ARGS=()
+          if [ -n "$ROA_PROJECT_MODULE" ]; then
+            PL_ARGS=(-pl "$ROA_PROJECT_MODULE" -am)
           fi
+          mvn -ntp -q -Dmaven.test.skip=true "${PL_ARGS[@]}" clean install
 
-          # Optional pre-build to resolve deps quickly
-          if [ -n "$PL_FLAG" ]; then
-            eval mvn -ntp -q -Dmaven.test.skip=true $PL_FLAG clean install
-          else
-            mvn -ntp -q -Dmaven.test.skip=true clean install
-          fi
-
-          # Normalize test profiles: allow comma/space/semicolon separated
-          RAW_PROFILES="${{ inputs.test_profiles }}"
-          NORM_PROFILES=$(echo "$RAW_PROFILES" | tr ' ;' ',' | sed 's/,,*/,/g; s/^,*//; s/,*$//')
-
-          # Trim and conditionally add include/exclude tags
-          TIN=$(echo "${{ inputs.tags_include }}" | xargs)
-          TEX=$(echo "${{ inputs.tags_exclude }}" | xargs)
-          INCLUDE_ARG=""
-          EXCLUDE_ARG=""
+          NORM_PROFILES=$(printf '%s' "$ROA_TEST_PROFILES" | tr ' ;' ',' | sed 's/,,*/,/g; s/^,*//; s/,*$//')
+          TIN=$(printf '%s' "$ROA_TAGS_INCLUDE" | xargs)
+          TEX=$(printf '%s' "$ROA_TAGS_EXCLUDE" | xargs)
+          CMD=(mvn -ntp -q -DskipTests=false -Dmaven.test.skip=false "${PL_ARGS[@]}"
+               "-Dtest=$CLASSES"
+               -Djunit.jupiter.execution.parallel.config.strategy=fixed
+               "-Djunit.jupiter.execution.parallel.config.fixed.parallelism=$ROA_JUNIT_THREADS"
+               "-Djunit.jupiter.execution.parallel.config.fixed.max-pool-size=$ROA_JUNIT_THREADS")
           if [ -n "$TIN" ] && [ "$TIN" != "null" ] && [ "$TIN" != "NULL" ]; then
-            INCLUDE_ARG="-Dinclude.tags=\"$TIN\""
+            CMD+=("-Dinclude.tags=$TIN")
           fi
           if [ -n "$TEX" ] && [ "$TEX" != "null" ] && [ "$TEX" != "NULL" ]; then
-            EXCLUDE_ARG="-Dexclude.tags=\"$TEX\""
+            CMD+=("-Dexclude.tags=$TEX")
           fi
-
-          # Build base test command (with or without -pl)
-          if [ -n "$PL_FLAG" ]; then
-            CMD="mvn -ntp -q -DskipTests=false -Dmaven.test.skip=false $PL_FLAG \
-                 -Dtest=\"$CLASSES\" \
-                 $INCLUDE_ARG \
-                 $EXCLUDE_ARG \
-                 -Djunit.jupiter.execution.parallel.config.fixed.parallelism=${{ inputs.junit_threads_per_job }} \
-                 -Djunit.jupiter.execution.parallel.config.fixed.max-pool-size=${{ inputs.junit_threads_per_job }}"
-          else
-            CMD="mvn -ntp -q -DskipTests=false -Dmaven.test.skip=false \
-                 -Dtest=\"$CLASSES\" \
-                 $INCLUDE_ARG \
-                 $EXCLUDE_ARG \
-                 -Djunit.jupiter.execution.parallel.config.fixed.parallelism=${{ inputs.junit_threads_per_job }} \
-                 -Djunit.jupiter.execution.parallel.config.fixed.max-pool-size=${{ inputs.junit_threads_per_job }}"
-          fi
-
-          # Append -P if any test profiles were provided
           if [ -n "$NORM_PROFILES" ]; then
-            CMD="$CMD -P$NORM_PROFILES"
+            CMD+=("-P$NORM_PROFILES")
           fi
-
-          # UI-only flags
-          if [ "${{ inputs.kind }}" = "ui" ] && [ "${{ inputs.use_grid }}" = "true" ]; then
-            CMD="$CMD -Dremote.driver.url=http://localhost:4444"
+          if [ "$ROA_KIND" = "ui" ] && [ "$ROA_USE_GRID" = "true" ]; then
+            CMD+=(-Dremote.driver.url=http://localhost:4444)
           fi
-          if [ "${{ inputs.kind }}" = "ui" ] && [ "${{ inputs.headless }}" = "true" ]; then
-            CMD="$CMD -Dheadless=true"
+          if [ "$ROA_KIND" = "ui" ] && [ "$ROA_HEADLESS" = "true" ]; then
+            CMD+=(-Dheadless=true)
           fi
-
-          # Extra args from caller
-          if [ -n "${{ inputs.mvn_extra_test_args }}" ]; then
-            CMD="$CMD ${{ inputs.mvn_extra_test_args }}"
+          CMD+=("${EXTRA_TEST_ARGS[@]}" "${PROTECTED_TEST_ARGS[@]}")
+          if [ "${#PROTECTED_TEST_ARGS[@]}" -gt 0 ]; then
+            CMD+=(-DenablePropertiesElement=false)
           fi
+          echo "Running Maven for the selected tests"
+          "${CMD[@]}" test
 
-          CMD="$CMD test"
-
-          echo "Executing: $CMD"
-          eval "$CMD"
+      - name: Omit credential-bearing Allure environment metadata
+        if: ${{ always() && inputs.mvn_secret_test_args != '' && steps.subset.outputs.count != '0' }}
+        env:
+          ROA_ALLURE_DIRECTORY: ${{ inputs.project_module != '' && format('{0}/{1}/target/allure-results', github.workspace, inputs.project_module) || format('{0}/target/allure-results', github.workspace) }}
+        run: |
+          rm -f -- "$ROA_ALLURE_DIRECTORY/environment.properties" "$ROA_ALLURE_DIRECTORY/environment.xml"
 
       - name: Upload Allure results
         if: ${{ always() && steps.subset.outputs.count != '0' }}
@@ -469,7 +532,7 @@ jobs:
 
       - name: Teardown Grid
         if: ${{ always() && inputs.kind == 'ui' && inputs.use_grid }}
-        run: docker-compose down || true
+        run: docker compose down || true
 
   merge:
     name: Merge Allure
@@ -511,7 +574,7 @@ jobs:
           name: ${{ inputs.project_module != '' && format('final-allure-report-{0}', inputs.project_module) || 'final-allure-report' }}
           path: allure-report
 
-      - uses: peaceiris/actions-gh-pages@v3
+      - uses: peaceiris/actions-gh-pages@v4
         with:
           personal_token: ${{ secrets.pages_token || github.token }}
           publish_branch: gh-pages
