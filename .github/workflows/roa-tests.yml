@@ -281,8 +281,16 @@ jobs:
           ROA_PROJECT_MODULE: ${{ inputs.project_module }}
         run: |
           POM_ARGS=()
+          POM_FILE=pom.xml
           if [ -n "$ROA_PROJECT_MODULE" ]; then
-            POM_ARGS=(-f "$ROA_PROJECT_MODULE/pom.xml")
+            POM_FILE="$ROA_PROJECT_MODULE/pom.xml"
+            POM_ARGS=(-f "$POM_FILE")
+          fi
+          if command -v yq >/dev/null 2>&1 && \
+              CURRENT_PARENT=$(yq -p=xml -r '.project.parent.version // ""' "$POM_FILE" 2>/dev/null) && \
+              [ "$CURRENT_PARENT" = "$ROA_PARENT_VERSION" ]; then
+            echo "Parent already matches $ROA_PARENT_VERSION"
+            exit 0
           fi
           mvn -B -ntp "${POM_ARGS[@]}" org.codehaus.mojo:versions-maven-plugin:2.26.0:update-parent \
             "-DparentVersion=$ROA_PARENT_VERSION" -DskipResolution=true -DgenerateBackupPoms=false
@@ -408,8 +416,16 @@ jobs:
           ROA_PROJECT_MODULE: ${{ inputs.project_module }}
         run: |
           POM_ARGS=()
+          POM_FILE=pom.xml
           if [ -n "$ROA_PROJECT_MODULE" ]; then
-            POM_ARGS=(-f "$ROA_PROJECT_MODULE/pom.xml")
+            POM_FILE="$ROA_PROJECT_MODULE/pom.xml"
+            POM_ARGS=(-f "$POM_FILE")
+          fi
+          if command -v yq >/dev/null 2>&1 && \
+              CURRENT_PARENT=$(yq -p=xml -r '.project.parent.version // ""' "$POM_FILE" 2>/dev/null) && \
+              [ "$CURRENT_PARENT" = "$ROA_PARENT_VERSION" ]; then
+            echo "Parent already matches $ROA_PARENT_VERSION"
+            exit 0
           fi
           mvn -B -ntp "${POM_ARGS[@]}" org.codehaus.mojo:versions-maven-plugin:2.26.0:update-parent \
             "-DparentVersion=$ROA_PARENT_VERSION" -DskipResolution=true -DgenerateBackupPoms=false
