@@ -287,7 +287,7 @@ jobs:
             POM_ARGS=(-f "$POM_FILE")
           fi
           if command -v yq >/dev/null 2>&1 && \
-              CURRENT_PARENT=$(yq -p=xml -r '.project.parent.version // ""' "$POM_FILE" 2>/dev/null) && \
+              CURRENT_PARENT=$(yq -p=xml -o=yaml -r '.project.parent.version // ""' "$POM_FILE" 2>/dev/null) && \
               [ "$CURRENT_PARENT" = "$ROA_PARENT_VERSION" ]; then
             echo "Parent already matches $ROA_PARENT_VERSION"
             exit 0
@@ -422,7 +422,7 @@ jobs:
             POM_ARGS=(-f "$POM_FILE")
           fi
           if command -v yq >/dev/null 2>&1 && \
-              CURRENT_PARENT=$(yq -p=xml -r '.project.parent.version // ""' "$POM_FILE" 2>/dev/null) && \
+              CURRENT_PARENT=$(yq -p=xml -o=yaml -r '.project.parent.version // ""' "$POM_FILE" 2>/dev/null) && \
               [ "$CURRENT_PARENT" = "$ROA_PARENT_VERSION" ]; then
             echo "Parent already matches $ROA_PARENT_VERSION"
             exit 0
