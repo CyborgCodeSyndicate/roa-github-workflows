@@ -248,7 +248,7 @@ jobs:
             POM_ARGS=(-f "$ROA_PROJECT_MODULE/pom.xml")
           fi
           mvn -B -ntp "${POM_ARGS[@]}" versions:update-parent \
-            "-DparentVersion=[$ROA_PARENT_VERSION]" -DallowSnapshots=true -DgenerateBackupPoms=false
+            "-DparentVersion=$ROA_PARENT_VERSION" -DskipResolution=true -DgenerateBackupPoms=false
 
       - name: Run splitter (engine=junit; enabled=true)
         run: |
@@ -375,7 +375,7 @@ jobs:
             POM_ARGS=(-f "$ROA_PROJECT_MODULE/pom.xml")
           fi
           mvn -B -ntp "${POM_ARGS[@]}" versions:update-parent \
-            "-DparentVersion=[$ROA_PARENT_VERSION]" -DallowSnapshots=true -DgenerateBackupPoms=false
+            "-DparentVersion=$ROA_PARENT_VERSION" -DskipResolution=true -DgenerateBackupPoms=false
 
       - id: subset
         run: |
