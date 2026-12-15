@@ -284,7 +284,7 @@ jobs:
           if [ -n "$ROA_PROJECT_MODULE" ]; then
             POM_ARGS=(-f "$ROA_PROJECT_MODULE/pom.xml")
           fi
-          mvn -B -ntp "${POM_ARGS[@]}" versions:update-parent \
+          mvn -B -ntp "${POM_ARGS[@]}" org.codehaus.mojo:versions-maven-plugin:2.26.0:update-parent \
             "-DparentVersion=$ROA_PARENT_VERSION" -DskipResolution=true -DgenerateBackupPoms=false
 
       - name: Run splitter (engine=junit; enabled=true)
@@ -411,7 +411,7 @@ jobs:
           if [ -n "$ROA_PROJECT_MODULE" ]; then
             POM_ARGS=(-f "$ROA_PROJECT_MODULE/pom.xml")
           fi
-          mvn -B -ntp "${POM_ARGS[@]}" versions:update-parent \
+          mvn -B -ntp "${POM_ARGS[@]}" org.codehaus.mojo:versions-maven-plugin:2.26.0:update-parent \
             "-DparentVersion=$ROA_PARENT_VERSION" -DskipResolution=true -DgenerateBackupPoms=false
 
       - id: subset
