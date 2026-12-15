@@ -40,12 +40,6 @@ on:
         default: ""
         description: "Maven module containing the tests. If empty, runs at repo root without -pl."
 
-      parent_version:
-        type: string
-        required: false
-        default: ""
-        description: "Optional exact parent version to validate in each checkout. Empty keeps the project's POM."
-
       tags_include:
         type: string
         required: false
@@ -125,42 +119,18 @@ on:
         default: ""
         description: "Optional lines of Maven property=GITHUB_SECRET_NAME. Resolved only in the test job."
 
-      # --- Optional SSH access from each test runner ---
-      ssh_tunnel_host:
+      # --- Optional consumer-owned setup ---
+      project_setup:
+        type: boolean
+        required: false
+        default: false
+        description: "Run the checked-out project's .github/actions/roa-project-setup composite action with phase=discovery/execution/cleanup. Disabled by default."
+
+      project_setup_config:
         type: string
         required: false
-        default: ""
-        description: "SSH host. Empty disables the tunnel."
-
-      ssh_tunnel_user:
-        type: string
-        required: false
-        default: ""
-        description: "SSH account authorized for forwarding."
-
-      ssh_tunnel_port:
-        type: number
-        required: false
-        default: 22
-        description: "SSH server port."
-
-      ssh_tunnel_forwards:
-        type: string
-        required: false
-        default: ""
-        description: "One local-port:destination-host:destination-port forwarding per line. Binds to runner loopback only."
-
-      ssh_tunnel_key_secret:
-        type: string
-        required: false
-        default: ""
-        description: "Name of the inherited or environment secret containing the SSH private key."
-
-      ssh_tunnel_known_hosts:
-        type: string
-        required: false
-        default: ""
-        description: "Verified OpenSSH known_hosts entries for the SSH server. Required when tunneling."
+        default: "{}"
+        description: "Opaque configuration passed to the optional project action. Execution receives inherited/environment secrets in memory; never log secret_context."
 
       # --- UI/Selenium Grid (used only when kind == 'ui') ---
       use_grid:
@@ -233,18 +203,21 @@ permissions:
 jobs:
   split:
     name: Split tests
+    env:
+      ROA_HAS_MAVEN_CREDENTIALS: ${{ secrets.maven_user != '' && secrets.maven_token != '' }}
     runs-on: ubuntu-latest
     outputs:
       artifact_name: ${{ steps.names.outputs.artifact_name }}
       json_file: ${{ steps.names.outputs.json_file }}
     steps:
       - uses: actions/checkout@v4
+        id: checkout
         with:
           repository: ${{ inputs.repository || github.repository }}
           ref: ${{ inputs.ref || github.ref }}
 
-      - name: Setup Maven (org only)
-        if: ${{ github.repository_owner == 'CyborgCodeSyndicate'}}
+      - name: Setup Maven credentials
+        if: ${{ env.ROA_HAS_MAVEN_CREDENTIALS == 'true' }}
         uses: CyborgCodeSyndicate/utilities/pipelines/shared/setup-maven@v1.0.0-rc-3
         with:
           java_version:         ${{ inputs.java_version }}
@@ -253,7 +226,7 @@ jobs:
           github_packages_token: ${{ secrets.maven_token }}
 
       - name: Setup Java + Maven cache (public fallback)
-        if: ${{ github.repository_owner != 'CyborgCodeSyndicate'}}
+        if: ${{ env.ROA_HAS_MAVEN_CREDENTIALS != 'true' }}
         uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -274,26 +247,12 @@ jobs:
           echo "json_file=$NAME.json" >> "$GITHUB_OUTPUT"
           echo "json_base=$NAME"      >> "$GITHUB_OUTPUT"
 
-      - name: Override parent version
-        if: ${{ inputs.parent_version != '' }}
-        env:
-          ROA_PARENT_VERSION: ${{ inputs.parent_version }}
-          ROA_PROJECT_MODULE: ${{ inputs.project_module }}
-        run: |
-          POM_ARGS=()
-          POM_FILE=pom.xml
-          if [ -n "$ROA_PROJECT_MODULE" ]; then
-            POM_FILE="$ROA_PROJECT_MODULE/pom.xml"
-            POM_ARGS=(-f "$POM_FILE")
-          fi
-          if command -v yq >/dev/null 2>&1 && \
-              CURRENT_PARENT=$(yq -p=xml -o=yaml -r '.project.parent.version // ""' "$POM_FILE" 2>/dev/null) && \
-              [ "$CURRENT_PARENT" = "$ROA_PARENT_VERSION" ]; then
-            echo "Parent already matches $ROA_PARENT_VERSION"
-            exit 0
-          fi
-          mvn -B -ntp "${POM_ARGS[@]}" org.codehaus.mojo:versions-maven-plugin:2.26.0:update-parent \
-            "-DparentVersion=$ROA_PARENT_VERSION" -DskipResolution=true -DgenerateBackupPoms=false
+      - name: Project setup
+        if: ${{ inputs.project_setup }}
+        uses: ./.github/actions/roa-project-setup
+        with:
+          phase: discovery
+          configuration: ${{ inputs.project_setup_config }}
 
       - name: Run splitter (engine=junit; enabled=true)
         run: |
@@ -347,6 +306,13 @@ jobs:
           name: ${{ steps.names.outputs.artifact_name }}
           path: ${{ steps.names.outputs.json_file }}
 
+      - name: Project cleanup
+        if: ${{ always() && inputs.project_setup && steps.checkout.outcome == 'success' }}
+        uses: ./.github/actions/roa-project-setup
+        with:
+          phase: cleanup
+          configuration: ${{ inputs.project_setup_config }}
+
   matrix:
     name: Build fan-out matrix
     needs: split
@@ -373,6 +339,8 @@ jobs:
 
   run:
     name: Run ${{ inputs.kind }} tests (matrix)
+    env:
+      ROA_HAS_MAVEN_CREDENTIALS: ${{ secrets.maven_user != '' && secrets.maven_token != '' }}
     needs: matrix
     runs-on: ubuntu-latest
     environment: ${{ inputs.github_environment || null }}
@@ -383,12 +351,13 @@ jobs:
         testGroup: ${{ fromJson(needs.matrix.outputs.testMatrix) }}
     steps:
       - uses: actions/checkout@v4
+        id: checkout
         with:
           repository: ${{ inputs.repository || github.repository }}
           ref: ${{ inputs.ref || github.ref }}
 
-      - name: Setup Maven Environment
-        if: ${{ github.repository_owner == 'CyborgCodeSyndicate'}}
+      - name: Setup Maven credentials
+        if: ${{ env.ROA_HAS_MAVEN_CREDENTIALS == 'true' }}
         uses: CyborgCodeSyndicate/utilities/pipelines/shared/setup-maven@v1.0.0-rc-3
         with:
           java_version:         ${{ inputs.java_version }}
@@ -397,7 +366,7 @@ jobs:
           github_packages_token: ${{ secrets.maven_token }}
 
       - name: Setup Java + Maven cache (public fallback)
-        if: ${{ github.repository_owner != 'CyborgCodeSyndicate'}}
+        if: ${{ env.ROA_HAS_MAVEN_CREDENTIALS != 'true' }}
         uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -409,26 +378,13 @@ jobs:
           name: ${{ needs.matrix.outputs.artifact_name }}
           path: .
 
-      - name: Override parent version
-        if: ${{ inputs.parent_version != '' }}
-        env:
-          ROA_PARENT_VERSION: ${{ inputs.parent_version }}
-          ROA_PROJECT_MODULE: ${{ inputs.project_module }}
-        run: |
-          POM_ARGS=()
-          POM_FILE=pom.xml
-          if [ -n "$ROA_PROJECT_MODULE" ]; then
-            POM_FILE="$ROA_PROJECT_MODULE/pom.xml"
-            POM_ARGS=(-f "$POM_FILE")
-          fi
-          if command -v yq >/dev/null 2>&1 && \
-              CURRENT_PARENT=$(yq -p=xml -o=yaml -r '.project.parent.version // ""' "$POM_FILE" 2>/dev/null) && \
-              [ "$CURRENT_PARENT" = "$ROA_PARENT_VERSION" ]; then
-            echo "Parent already matches $ROA_PARENT_VERSION"
-            exit 0
-          fi
-          mvn -B -ntp "${POM_ARGS[@]}" org.codehaus.mojo:versions-maven-plugin:2.26.0:update-parent \
-            "-DparentVersion=$ROA_PARENT_VERSION" -DskipResolution=true -DgenerateBackupPoms=false
+      - name: Project setup
+        if: ${{ inputs.project_setup }}
+        uses: ./.github/actions/roa-project-setup
+        with:
+          phase: execution
+          configuration: ${{ inputs.project_setup_config }}
+          secret_context: ${{ toJSON(secrets) }}
 
       - id: subset
         run: |
@@ -478,63 +434,6 @@ jobs:
             echo "Waiting Grid ($i/30)"; sleep 2
           done
           echo "Grid not ready in time"; exit 1
-
-      - name: Open SSH tunnel
-        if: ${{ inputs.ssh_tunnel_host != '' && steps.subset.outputs.count != '0' }}
-        env:
-          ROA_SSH_HOST: ${{ inputs.ssh_tunnel_host }}
-          ROA_SSH_USER: ${{ inputs.ssh_tunnel_user }}
-          ROA_SSH_PORT: ${{ inputs.ssh_tunnel_port }}
-          ROA_SSH_FORWARDS: ${{ inputs.ssh_tunnel_forwards }}
-          ROA_SSH_PRIVATE_KEY: ${{ secrets[inputs.ssh_tunnel_key_secret] }}
-          ROA_SSH_KNOWN_HOSTS: ${{ inputs.ssh_tunnel_known_hosts }}
-        run: |
-          set +x
-          umask 077
-          if [[ ! "$ROA_SSH_HOST" =~ ^[A-Za-z0-9][A-Za-z0-9.-]*$ || ! "$ROA_SSH_USER" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]*$ ||
-                ! "$ROA_SSH_PORT" =~ ^[0-9]{1,5}$ ]] || (( 10#$ROA_SSH_PORT < 1 || 10#$ROA_SSH_PORT > 65535 )); then
-            echo "::error::Invalid SSH host, user, or port."
-            exit 1
-          fi
-          if [[ -z "$ROA_SSH_PRIVATE_KEY" || -z "$ROA_SSH_KNOWN_HOSTS" ]]; then
-            echo "::error::SSH tunneling requires a private-key secret and verified known_hosts entries."
-            exit 1
-          fi
-          FORWARDS=()
-          while IFS= read -r forwarding || [[ -n "$forwarding" ]]; do
-            forwarding="${forwarding%$'\r'}"
-            [[ -z "$forwarding" ]] && continue
-            if [[ ! "$forwarding" =~ ^([0-9]{1,5}):([A-Za-z0-9][A-Za-z0-9.-]*):([0-9]{1,5})$ ]] ||
-                (( 10#${BASH_REMATCH[1]} < 1 || 10#${BASH_REMATCH[1]} > 65535 || 10#${BASH_REMATCH[3]} < 1 || 10#${BASH_REMATCH[3]} > 65535 )); then
-              echo "::error::Invalid SSH forwarding. Expected local-port:destination-host:destination-port."
-              exit 1
-            fi
-            FORWARDS+=(-L "127.0.0.1:$forwarding")
-          done <<< "$ROA_SSH_FORWARDS"
-          if [[ "${#FORWARDS[@]}" -eq 0 ]]; then
-            echo "::error::SSH tunneling requires at least one forwarding."
-            exit 1
-          fi
-          ROA_SSH_DIRECTORY=$(mktemp -d "$RUNNER_TEMP/roa-ssh.XXXXXXXX")
-          echo "ROA_SSH_DIRECTORY=$ROA_SSH_DIRECTORY" >> "$GITHUB_ENV"
-          PRIVATE_KEY="$ROA_SSH_PRIVATE_KEY"
-          unset ROA_SSH_PRIVATE_KEY
-          ssh-agent -D -a "$ROA_SSH_DIRECTORY/agent.sock" >/dev/null 2>&1 &
-          echo "$!" > "$ROA_SSH_DIRECTORY/agent.pid"
-          for attempt in {1..20}; do
-            [[ -S "$ROA_SSH_DIRECTORY/agent.sock" ]] && break
-            sleep 0.1
-          done
-          printf '%s\n' "${PRIVATE_KEY//$'\r'/}" | SSH_AUTH_SOCK="$ROA_SSH_DIRECTORY/agent.sock" ssh-add - >/dev/null 2>&1
-          unset PRIVATE_KEY
-          printf '%s\n' "$ROA_SSH_KNOWN_HOSTS" > "$ROA_SSH_DIRECTORY/known_hosts"
-          ssh -f -N -M -S "$ROA_SSH_DIRECTORY/control" \
-            -o "IdentityAgent=$ROA_SSH_DIRECTORY/agent.sock" -o IdentityFile=none \
-            -o BatchMode=yes -o StrictHostKeyChecking=yes \
-            -o "UserKnownHostsFile=$ROA_SSH_DIRECTORY/known_hosts" \
-            -o ExitOnForwardFailure=yes -o ConnectTimeout=15 \
-            -o ServerAliveInterval=30 -o ServerAliveCountMax=3 \
-            -p "$ROA_SSH_PORT" "${FORWARDS[@]}" "$ROA_SSH_USER@$ROA_SSH_HOST"
 
       # --- Run tests (works for both api & ui; UI optionally adds remote + headless) ---
       - name: Run tests for this subset
@@ -644,24 +543,12 @@ jobs:
         if: ${{ always() && inputs.kind == 'ui' && inputs.use_grid }}
         run: docker compose down || true
 
-      - name: Close SSH tunnel
-        if: ${{ always() && inputs.ssh_tunnel_host != '' }}
-        env:
-          ROA_SSH_HOST: ${{ inputs.ssh_tunnel_host }}
-          ROA_SSH_USER: ${{ inputs.ssh_tunnel_user }}
-        run: |
-          if [[ -n "${ROA_SSH_DIRECTORY:-}" && "$ROA_SSH_DIRECTORY" == "$RUNNER_TEMP/roa-ssh."* ]]; then
-            if [[ -S "$ROA_SSH_DIRECTORY/control" ]]; then
-              ssh -S "$ROA_SSH_DIRECTORY/control" -O exit "$ROA_SSH_USER@$ROA_SSH_HOST" || true
-            fi
-            if [[ -f "$ROA_SSH_DIRECTORY/agent.pid" ]]; then
-              read -r agent_pid < "$ROA_SSH_DIRECTORY/agent.pid"
-              [[ "$agent_pid" =~ ^[0-9]+$ ]] && kill "$agent_pid" || true
-            fi
-            rm -f -- "$ROA_SSH_DIRECTORY/known_hosts" "$ROA_SSH_DIRECTORY/agent.pid" \
-              "$ROA_SSH_DIRECTORY/agent.sock" "$ROA_SSH_DIRECTORY/control"
-            rmdir -- "$ROA_SSH_DIRECTORY" || true
-          fi
+      - name: Project cleanup
+        if: ${{ always() && inputs.project_setup && steps.checkout.outcome == 'success' }}
+        uses: ./.github/actions/roa-project-setup
+        with:
+          phase: cleanup
+          configuration: ${{ inputs.project_setup_config }}
 
   merge:
     name: Merge Allure
